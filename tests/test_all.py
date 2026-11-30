@@ -36,6 +36,7 @@ INIT_SETTINGS = [
 
 
 
+
 ### Initialize model tests
 # Tests whether the model initializes with multiple different inputs.
 class TestModelInitializes:
