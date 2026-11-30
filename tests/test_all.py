@@ -252,6 +252,7 @@ class TestModelClassifies:
         n_sample = 10
         input_dim = 4
         latent_dim = 2
+        num_classes = 2
 
         model = flexAE(
                 input_dim = input_dim, 
@@ -263,7 +264,7 @@ class TestModelClassifies:
 
         z = torch.randn(n_sample,latent_dim)
         classify_output = model.classify(z)
-        assert classify_output.shape == (n_sample, 1)
+        assert classify_output.shape == (n_sample, num_classes)
 
 
     @pytest.mark.parametrize("settings", INIT_SETTINGS)
@@ -273,6 +274,7 @@ class TestModelClassifies:
         n_sample = 10
         input_dim = 4
         latent_dim = 2
+        num_classes = 2
 
         model = flexAE(
                 input_dim = input_dim, 
@@ -285,37 +287,38 @@ class TestModelClassifies:
         if settings['include_classifier']:
             z = torch.randn(n_sample,latent_dim)
             classify_output = model.classify(z)
-            assert classify_output.shape == (n_sample, 1)
+            assert classify_output.shape == (n_sample, num_classes)
 
 
 
 
 
     @pytest.mark.parametrize(
-            "n_sample, input_dim, latent_dim", 
+            "n_sample, input_dim, latent_dim, num_classes", 
             [
-                (n_sample, input_dim, latent_dim)
+                (n_sample, input_dim, latent_dim, num_classes)
                 for n_sample in [5,10,15]
                 for input_dim in [3,6,9]
                 for latent_dim in [2,4,8]
+                for num_classes in [2,3,10]
             ],
     )
-    def test_model_classify_multiple_sizes(self, n_sample, input_dim, latent_dim):
+    def test_model_classify_multiple_sizes(self, n_sample, input_dim, latent_dim, num_classes):
         from flexAE import flexAE
-
 
         model = flexAE(
                 input_dim = input_dim, 
                 hidden_dim = [4,4], 
                 latent_dim = latent_dim, 
                 classifier_dim=[4,4],
-                include_classifier=True
+                include_classifier=True,
+                num_classes = num_classes,
                 )
 
         z = torch.randn(n_sample,latent_dim)
 
         classify_output = model.classify(z)
-        assert classify_output.shape == (n_sample, 1)
+        assert classify_output.shape == (n_sample, num_classes)
 
 
 
@@ -355,6 +358,7 @@ class TestModelForwardPass:
         n_sample = 10
         input_dim = 4
         latent_dim = 2
+        num_classes = 2
 
         model = flexAE(
                 input_dim = input_dim, 
@@ -390,27 +394,29 @@ class TestModelForwardPass:
 
         if settings['include_classifier']:
             classification_prediction = forward_output['classification_prediction']
-            assert classification_prediction.shape == (n_sample, 1)
+            assert classification_prediction.shape == (n_sample, num_classes)
 
 
 
     @pytest.mark.parametrize(
-            "n_sample, input_dim, latent_dim", 
+            "n_sample, input_dim, latent_dim, num_classes", 
             [
-                (n_sample, input_dim, latent_dim)
+                (n_sample, input_dim, latent_dim, num_classes)
                 for n_sample in [5,10,15]
                 for input_dim in [3,6,9]
                 for latent_dim in [2,4,8]
+                for num_classes in [2,3,10]
             ],
     )
-    def test_model_forward_multiple_sizes(self, n_sample, input_dim, latent_dim):
+    def test_model_forward_multiple_sizes(self, n_sample, input_dim, latent_dim, num_classes):
         from flexAE import flexAE
 
         model = flexAE(
                 input_dim = input_dim, 
                 hidden_dim = [4,4], 
                 latent_dim = latent_dim, 
-                classifier_dim=[4,4]
+                classifier_dim=[4,4],
+                num_classes = num_classes
                 )
 
         x = torch.randn(n_sample,input_dim)
@@ -474,7 +480,7 @@ class TestModelLossFunctions:
 
 
 
-    def test_BCE_loss(self):
+    def test_CE_loss(self):
         from flexAE import flexAE
 
         n_sample = 10
@@ -488,10 +494,11 @@ class TestModelLossFunctions:
                 classifier_dim=[4,4]
                 )
 
-        predictions = torch.tensor(np.random.rand(n_sample), dtype=torch.long).float().view(-1, 1) #Dimensions from [X] to [X,1]
-        labels = torch.tensor(np.round(np.random.rand(n_sample)), dtype=torch.long)
+        logits = torch.randn(10, 2)
+        labels = torch.tensor(np.round(np.random.rand(10)), dtype=torch.long)
 
-        loss = model.get_BCE_loss(predictions, labels)
+        loss = model.get_CE_loss(logits, labels)
+
         assert loss.shape == ()
 
 
@@ -657,9 +664,9 @@ class TestModelTraining:
         loss_end_ish = np.median(model.total_loss_per_epoch[int(epochs*0.9):]) #median loss at last 10% of training
 
         #assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_end}" #Can't actually do this due to random fluctuations
-        assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_min}" #Minimum of whole curve
-        assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_50p}" #50th percentile; testing that on the whole, curve went down
-        assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_end_ish}" #Median loss at last 10% of training
+        assert loss_min < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_min}" #Minimum of whole curve
+        assert loss_50p < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_50p}" #50th percentile; testing that on the whole, curve went down
+        assert loss_end_ish < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_end_ish}" #Median loss at last 10% of training
 
 
 
@@ -714,9 +721,9 @@ class TestModelTraining:
         loss_end_ish = np.median(model.total_loss_per_epoch[int(epochs*0.9):]) #median loss at last 10% of training
 
         #assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_end}" #Can't actually do this due to random fluctuations
-        assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_min}" #Minimum of whole curve
-        assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_50p}" #50th percentile; testing that on the whole, curve went down
-        assert loss_end < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_end_ish}" #Median loss at last 10% of training
+        assert loss_min < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_min}" #Minimum of whole curve
+        assert loss_50p < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_50p}" #50th percentile; testing that on the whole, curve went down
+        assert loss_end_ish < loss_start,f"Loss at start: {loss_start}; loss at end: {loss_end_ish}" #Median loss at last 10% of training
 
 
 

@@ -59,6 +59,9 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
     include_classifier: bool, default = True
                 Whether to add a separate classifier component that classifies based on the latent space.
+
+    num_classes: int, default = 2
+                How many classes there are in the classification problem.
                 
     Returns
     -------
@@ -90,7 +93,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
     '''
 
-    def __init__(self, input_dim = 6, head_dim = [8], hidden_dim = [16,8], latent_dim = 4, classifier_dim=[8, 8], include_variational = False, include_scatter = False, include_error_head = False, include_classifier = True):
+    def __init__(self, input_dim = 6, head_dim = [8], hidden_dim = [16,8], latent_dim = 4, classifier_dim=[8, 8], include_variational = False, include_scatter = False, include_error_head = False, include_classifier = True, num_classes = 2):
 
         ### Setup ###
         
@@ -101,6 +104,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         self.include_scatter = include_scatter
         self.include_error_head = include_error_head
         self.include_classifier = include_classifier
+        self.num_classes = num_classes
 
         
 
@@ -122,7 +126,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         
         self.mse_loss_per_epoch = []
         self.kld_loss_per_epoch = []
-        self.bce_loss_per_epoch = []
+        self.ce_loss_per_epoch = []
         self.total_loss_per_epoch = []
 
         self.alpha_per_epoch = []
@@ -131,7 +135,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
         self.validation_mse_loss_per_epoch = []
         self.validation_kld_loss_per_epoch = []
-        self.validation_bce_loss_per_epoch = []
+        self.validation_ce_loss_per_epoch = []
         self.validation_loss_per_epoch = []
         
         self.lr_per_epoch = []
@@ -164,7 +168,18 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         self.save_best_metric = ''
 
 
-        
+
+
+        # Backwards compatibility
+        self.bce_loss_per_epoch = self.ce_loss_per_epoch
+        self.validation_bce_loss_per_epoch = self.validation_ce_loss_per_epoch
+    
+
+
+
+
+        ### Build Model ###
+
         if self.include_error_head:
             # Define Value Head
             value_head_lst = []
@@ -291,8 +306,8 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
                 i_dim = h_dim
     
             classifier_output = nn.Sequential(
-                nn.Linear(i_dim, 1),# Add last layer
-                nn.Sigmoid() #And sigmoid to have output between 0 and 1
+                nn.Linear(i_dim, self.num_classes),# Add last layer
+                #nn.Sigmoid() #And sigmoid to have output between 0 and 1  -- no longer needed because of CrossEntropyLoss Loss. Added softmax layer in classify instead.
             ) 
             classifier_lst.append(classifier_output)
     
@@ -346,12 +361,19 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         return mu + eps * std
 
 
-    def classify(self, mu):
+
+    def classify(self, mu, return_probs=False):
         """Use the MLP to classify based on latent space"""
-        return self.classifier(mu)
+
         #combined = torch.cat([mu, logvar], dim=1) #activate this if I want classifier to also look at logvars.
         # return self.classifier(combined)
-        
+
+        logits = self.classifier(mu)
+        if return_probs:
+            return torch.softmax(logits, dim=-1)
+        return logits
+
+
         
 
     def forward(self, x, x_err = None):
@@ -370,9 +392,14 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         if self.include_scatter:
             scatter = self.intrinsic_scatter(z) # get scatter
 
-        if self.include_classifier: 
-            classification_prediction = self.classify(encoder_output['mu']) #get classification
+        if self.include_classifier:
+            logits = self.classify(encoder_output['mu'], return_probs=False) #get classification
+            classification_prediction = torch.softmax(logits, dim=-1)
 
+
+
+        
+        ### Save results
         results = {}
         results['reconstructed_x'] = reconstructed_x
         if self.include_scatter:
@@ -385,6 +412,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
         if self.include_classifier:
             results['classification_prediction'] = classification_prediction
+            results['classification_logits'] = logits
         
         return results
 
@@ -410,13 +438,15 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             kld_loss = torch.tensor(0.0, device=x.device)
 
         if self.include_classifier:
-            bce_loss = self.get_BCE_loss(results['classification_prediction'], true_labels)
+            #bce_loss = self.get_BCE_loss(results['classification_prediction'], true_labels)
+            ce_loss = self.get_CE_loss(results['classification_logits'], true_labels)
         else:
-            bce_loss = torch.tensor(0.0, device=x.device)
+            #bce_loss = torch.tensor(0.0, device=x.device)
+            ce_loss= torch.tensor(0.0, device=x.device)
 
-        total_loss = alpha * weighted_mse_loss + beta * kld_loss + gamma * bce_loss
+        total_loss = alpha * weighted_mse_loss + beta * kld_loss + gamma * ce_loss
     
-        return total_loss, weighted_mse_loss, kld_loss, bce_loss
+        return total_loss, weighted_mse_loss, kld_loss, ce_loss
 
 
     
@@ -453,14 +483,29 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         return torch.mean(-0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(), dim=1), dim=0)
 
 
-    def get_BCE_loss(self, predictions, labels):
+    # def get_BCE_loss(self, predictions, labels): # -- no longer using
+    #     '''
+    #     Advantage of BCE loss is that it heavily penalizes confident but incorrect predictions. 
+    #     '''
+    #     labels = labels.float().view(-1, 1) #To make sure they go from [X] to [X,1]
+    #     criterion = nn.BCELoss()
+    #     bce_loss = criterion(predictions, labels)
+    #     return bce_loss
+
+
+
+    def get_CE_loss(self, logits, labels):
         '''
-        Advantage of BCE loss is that it heavily penalizes confident but incorrect predictions. 
+        Cross-entropy loss over N mutually exclusive classes using raw logits.
+        Expects `labels` as integer class indices in [0, num_classes - 1].
+
+        If N classes == 2, then essentially the same as BCE, except that it wants logits instead of probabilities as inputs. 
         '''
-        labels = labels.float().view(-1, 1) #To make sure they go from [X] to [X,1]
-        criterion = nn.BCELoss()
-        bce_loss = criterion(predictions, labels)
-        return bce_loss
+        labels = labels.long().view(-1)
+        criterion = nn.CrossEntropyLoss()
+        return criterion(logits, labels)
+
+
 
 
 
@@ -468,7 +513,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
     ### Plotting methods ###
     ### ================ ###
 
-    def plot_loss_per_epoch(self, figsize = (8,4), losses = ['total','validation','mse','bce','val_bce','kld'], yscale = 'linear', ax = None):
+    def plot_loss_per_epoch(self, figsize = (8,4), losses = ['total','validation','mse','ce','val_ce','kld'], yscale = 'linear', ax = None):
 
         if ax == None:
             plt.figure(figsize = figsize)
@@ -487,11 +532,11 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         if 'val_mse' in losses and len(self.validation_mse_loss_per_epoch) > 0:
             plt.plot(self.validation_mse_loss_per_epoch, label = 'Validation MSE Loss')
 
-        if 'bce' in losses and len(self.bce_loss_per_epoch) > 0:
-            plt.plot(self.bce_loss_per_epoch, label = 'BCE Loss')
+        if ('bce' in losses or 'ce' in losses) and len(self.ce_loss_per_epoch) > 0: #Added BCE for backwards compatibility
+            plt.plot(self.ce_loss_per_epoch, label = 'CE Loss')
 
-        if 'val_bce' in losses and len(self.validation_bce_loss_per_epoch) > 0:
-            plt.plot(self.validation_bce_loss_per_epoch, label = 'Validation BCE Loss')
+        if ('val_bce' in losses or 'val_ce' in losses) and len(self.validation_ce_loss_per_epoch) > 0:
+            plt.plot(self.validation_ce_loss_per_epoch, label = 'Validation CE Loss')
             
         if 'kld' in losses and len(self.kld_loss_per_epoch) > 0:
             plt.plot(self.kld_loss_per_epoch, label = 'KLD Loss')
@@ -517,24 +562,24 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         epochs = list(range(len(self.mse_loss_per_epoch)))
         
         mse = np.abs(np.array(self.mse_loss_per_epoch))
-        bce = np.abs(np.array(self.bce_loss_per_epoch))
+        ce = np.abs(np.array(self.ce_loss_per_epoch))
         kld = np.abs(np.array(self.kld_loss_per_epoch))
 
         alpha = np.array(self.alpha_per_epoch)
         beta = np.array(self.beta_per_epoch)
         gamma = np.array(self.gamma_per_epoch)
 
-        bce = bce * gamma
+        ce = ce * gamma
         kld = kld * beta
         mse = mse * alpha
         
         # 1. Calculate the total list (the fourth list)
-        total_list = mse + bce + kld
+        total_list = mse + ce + kld
         
         # 2. Calculate the fraction of each list
         # Use np.divide to handle potential division by zero if necessary
         mse_frac = mse / total_list
-        bce_frac = bce / total_list
+        ce_frac = ce / total_list
         kld_frac = kld / total_list
         
         # 3. Create the stacked area plot
@@ -544,8 +589,8 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             plt.sca(ax)
         
         
-        plt.stackplot(epochs, mse_frac, bce_frac, kld_frac,
-                      labels=['MSE', 'BCE', 'KLD'],
+        plt.stackplot(epochs, mse_frac, ce_frac, kld_frac,
+                      labels=['MSE', 'CE', 'KLD'],
                       colors=colors)
         
         plt.xlabel('Epoch')
@@ -1105,27 +1150,27 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         val_loss = 0
         val_mse_loss = 0
         val_kld_loss = 0
-        val_bce_loss = 0
+        val_ce_loss = 0
 
         with torch.no_grad():
             for batch_idx, (data, data_err, true_labels) in enumerate(val_loader):
                 # Forward Pass
                 results = self(data.to(device), data_err.to(device))
-                loss, mse, kld, bce = self.loss_function(data.to(device), data_err.to(device), results, true_labels, alpha = alpha, beta = beta, gamma = gamma)
+                loss, mse, kld, ce = self.loss_function(data.to(device), data_err.to(device), results, true_labels, alpha = alpha, beta = beta, gamma = gamma)
                 
                 val_loss += loss.item()
                 val_mse_loss += mse.item()
-                val_bce_loss += bce.item()
+                val_ce_loss += ce.item()
                 val_kld_loss += kld.item()
                 
         val_loss = val_loss / (batch_idx+1)
         val_mse_loss = val_mse_loss / (batch_idx+1)
-        val_bce_loss = val_bce_loss / (batch_idx+1)
+        val_ce_loss = val_ce_loss / (batch_idx+1)
         val_kld_loss = val_kld_loss / (batch_idx+1)
 
         self.validation_loss_per_epoch.append(val_loss)
         self.validation_mse_loss_per_epoch.append(val_mse_loss)
-        self.validation_bce_loss_per_epoch.append(val_bce_loss)
+        self.validation_ce_loss_per_epoch.append(val_ce_loss)
         self.validation_kld_loss_per_epoch.append(val_kld_loss)
 
 
@@ -1136,7 +1181,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         train_loss = 0
         mse_loss = 0
         kld_loss = 0
-        bce_loss = 0
+        ce_loss = 0
     
         for batch_idx, (data, data_err, true_labels) in enumerate(train_loader):
             optimizer.zero_grad() # Clear previous gradients
@@ -1145,13 +1190,13 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             results = self(data.to(device), data_err.to(device))
     
             # Calculate Loss
-            loss, mse, kld, bce = self.loss_function(data.to(device), data_err.to(device), results, true_labels, alpha = alpha, beta = beta, gamma = gamma)
+            loss, mse, kld, ce = self.loss_function(data.to(device), data_err.to(device), results, true_labels, alpha = alpha, beta = beta, gamma = gamma)
     
             # Backward Pass
             loss.backward() #The backpropagation step. Calculates the gradient. 
             kld_loss += kld.item()
             mse_loss += mse.item()
-            bce_loss += bce.item()
+            ce_loss += ce.item()
             train_loss += loss.item() # Add the loss
             
             optimizer.step() # Update weights 
@@ -1159,13 +1204,13 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         train_loss = train_loss / (batch_idx+1) #Calculate average loss per batch
         mse_loss = mse_loss / (batch_idx+1) #Calculate average loss per batch
         kld_loss = kld_loss / (batch_idx+1) #Calculate average loss per batch
-        bce_loss = bce_loss / (batch_idx+1) #Calculate average loss per batch
+        ce_loss = ce_loss / (batch_idx+1) #Calculate average loss per batch
     
     
         self.total_loss_per_epoch.append(train_loss)
         self.mse_loss_per_epoch.append(mse_loss)
         self.kld_loss_per_epoch.append(kld_loss)
-        self.bce_loss_per_epoch.append(bce_loss)
+        self.ce_loss_per_epoch.append(ce_loss)
 
         self.alpha_per_epoch.append(alpha)
         self.beta_per_epoch.append(beta)
@@ -1468,7 +1513,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             Save the model after every n epochs. By default, will never save.
 
         best_metric : str, default = 'validation_loss_per_epoch'
-            If save_best == True, we still need to define what "best" is. Here you add which loss we focus on minimizing. By default this is validation_loss_per_epoch, but these other options are also possible: 'total_loss_per_epoch', 'mse_loss_per_epoch', 'kld_loss_per_epoch', 'bce_loss_per_epoch', 'validation_loss_per_epoch', 'validation_mse_loss_per_epoch', 'validation_kld_loss_per_epoch', 'validation_bce_loss_per_epoch',
+            If save_best == True, we still need to define what "best" is. Here you add which loss we focus on minimizing. By default this is validation_loss_per_epoch, but these other options are also possible: 'total_loss_per_epoch', 'mse_loss_per_epoch', 'kld_loss_per_epoch', 'ce_loss_per_epoch', 'validation_loss_per_epoch', 'validation_mse_loss_per_epoch', 'validation_kld_loss_per_epoch', 'validation_ce_loss_per_epoch',
         """
 
         if save_dir[-1] != '/':
@@ -1513,21 +1558,23 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             'include_variational': self.include_variational,
             'include_scatter': self.include_scatter,
             'include_error_head': self.include_error_head,
-            'include_classifier': self.include_classifier
+            'include_classifier': self.include_classifier,
+            'num_classes': self.num_classes,
         }
+
 
         # 2. Gather all training history tracking metrics
         history_state = {
             'mse_loss_per_epoch': self.mse_loss_per_epoch,
             'kld_loss_per_epoch': self.kld_loss_per_epoch,
-            'bce_loss_per_epoch': self.bce_loss_per_epoch,
+            'ce_loss_per_epoch': self.ce_loss_per_epoch,
             'total_loss_per_epoch': self.total_loss_per_epoch,
             'alpha_per_epoch': self.alpha_per_epoch,
             'beta_per_epoch': self.beta_per_epoch,
             'gamma_per_epoch': self.gamma_per_epoch,
             'validation_mse_loss_per_epoch': self.validation_mse_loss_per_epoch,
             'validation_kld_loss_per_epoch': self.validation_kld_loss_per_epoch,
-            'validation_bce_loss_per_epoch': self.validation_bce_loss_per_epoch,
+            'validation_ce_loss_per_epoch': self.validation_ce_loss_per_epoch,
             'validation_loss_per_epoch': self.validation_loss_per_epoch,
             'lr_per_epoch': self.lr_per_epoch,
             'feature_residuals_mid_per_epoch': self.feature_residuals_mid_per_epoch,
