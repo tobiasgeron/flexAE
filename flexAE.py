@@ -60,8 +60,8 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
     include_classifier: bool, default = True
                 Whether to add a separate classifier component that classifies based on the latent space.
 
-    num_classes: int, default = 2
-                How many classes there are in the classification problem.
+    num_classes: list, default = [2]
+                How many classes there are for each classification task. For example, if there is only one task with two classes, then `num_classes = [2]`. If there are two classification tasks, and the first task has 3 classes and the second task has 2 classes, then `num_classes = [3,2]`.
                 
     Returns
     -------
@@ -104,8 +104,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         self.include_scatter = include_scatter
         self.include_error_head = include_error_head
         self.include_classifier = include_classifier
-        self.num_classes = num_classes
-
+    
         
 
         if type(hidden_dim) in [int,float]: #Make hidden dim a list if not already
@@ -116,7 +115,20 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
         if type(classifier_dim) in [int,float]:#Make hidden dim a list if not already
             classifier_dim = [classifier_dim]
-            
+
+
+
+        if isinstance(num_classes, int) and not isinstance(num_classes, bool):
+            self.num_classes = [num_classes]
+        else:
+            self.num_classes = list(num_classes)
+
+        if any((not isinstance(c, int)) or isinstance(c, bool) or c < 2 for c in self.num_classes):
+            raise ValueError("Each entry in num_classes must be an integer >= 2.")
+
+
+
+
         
         self.input_dim = input_dim # input dim depends on dataset
         self.head_dim = head_dim # head dim is size for input heads
@@ -291,27 +303,30 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
     
 
 
+
+
         # Define Classifier
         if self.include_classifier:
-            classifier_lst = []
-            i_dim = latent_dim #potentially do *2 if I also want to include the logvar uncertainties in the classifier? Though in that case I would need to adjust the self.classify too
-            for i, h_dim in enumerate(classifier_dim):
-                hidden_layer = nn.Sequential(
-                    nn.Linear(i_dim, h_dim),
-                    #nn.ReLU()
-                    nn.GELU(),
-                    # nn.Dropout(0.1)
-                )
-                classifier_lst.append(hidden_layer)
-                i_dim = h_dim
-    
-            classifier_output = nn.Sequential(
-                nn.Linear(i_dim, self.num_classes),# Add last layer
+            classifiers = []
+            for n_cls in self.num_classes:
+                layers = []
+                i_dim = latent_dim
+                for h_dim in classifier_dim:
+                    layers.append(nn.Sequential(
+                        nn.Linear(i_dim, h_dim),
+                        nn.GELU(),
+                        # nn.Dropout(0.1)
+                    ))
+                    i_dim = h_dim
+
+                layers.append(nn.Sequential(
+                nn.Linear(i_dim, n_cls),# Add last layer
                 #nn.Sigmoid() #And sigmoid to have output between 0 and 1  -- no longer needed because of CrossEntropyLoss Loss. Added softmax layer in classify instead.
-            ) 
-            classifier_lst.append(classifier_output)
-    
-            self.classifier = nn.Sequential(*classifier_lst)
+                ))
+
+                classifiers.append(nn.Sequential(*layers))
+
+            self.classifier = nn.ModuleList(classifiers)
         
 
 
@@ -363,15 +378,18 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
 
     def classify(self, mu, return_probs=False):
-        """Use the MLP to classify based on latent space"""
+        """Use the MLP to classify based on latent space. Do this separately for each task."""
+
 
         #combined = torch.cat([mu, logvar], dim=1) #activate this if I want classifier to also look at logvars.
         # return self.classifier(combined)
 
-        logits = self.classifier(mu)
+
+        logits = [clf(mu) for clf in self.classifier]
         if return_probs:
-            return torch.softmax(logits, dim=-1)
+            return [torch.softmax(l, dim=-1) for l in logits]
         return logits
+
 
 
         
@@ -394,7 +412,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
         if self.include_classifier:
             logits = self.classify(encoder_output['mu'], return_probs=False) #get classification
-            classification_prediction = torch.softmax(logits, dim=-1)
+            classification_prediction = [torch.softmax(l, dim=-1) for l in logits]
 
 
 
@@ -411,8 +429,14 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             results['logvar'] = encoder_output['logvar']
 
         if self.include_classifier:
-            results['classification_prediction'] = classification_prediction
-            results['classification_logits'] = logits
+            if len(self.num_classes) == 1: #If one task, just return the first one
+                results['classification_logits'] = logits[0]
+                results['classification_prediction'] = classification_prediction[0]
+            else:
+                results['classification_logits'] = logits
+                results['classification_prediction'] = classification_prediction
+
+            
         
         return results
 
@@ -494,18 +518,38 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
 
 
+    # def get_CE_loss(self, logits, labels):
+    #     '''
+    #     Cross-entropy loss over N mutually exclusive classes using raw logits.
+    #     Expects `labels` as integer class indices in [0, num_classes - 1].
+
+    #     If N classes == 2, then essentially the same as BCE, except that it wants logits instead of probabilities as inputs. 
+    #     '''
+    #     labels = labels.long().view(-1)
+    #     criterion = nn.CrossEntropyLoss()
+    #     return criterion(logits, labels)
+
+
+
+
     def get_CE_loss(self, logits, labels):
         '''
-        Cross-entropy loss over N mutually exclusive classes using raw logits.
-        Expects `labels` as integer class indices in [0, num_classes - 1].
+        Cross-entropy loss over N mutually exclusive classes using raw logits over one or more classification tasks.
+        `labels` should have shape (batch_size,) for 1 task or (batch_size, num_tasks) for multiple tasks, with integer class indices in [0, num_classes[m] - 1].
 
         If N classes == 2, then essentially the same as BCE, except that it wants logits instead of probabilities as inputs. 
         '''
-        labels = labels.long().view(-1)
+        logits_list = logits if isinstance(logits, (list, tuple)) else [logits]
+
+        if labels.ndim == 1:
+            labels = labels.view(-1, 1)
+        labels = labels.long().to(logits_list[0].device)
+
         criterion = nn.CrossEntropyLoss()
-        return criterion(logits, labels)
-
-
+        total_ce = torch.tensor(0.0, device=logits_list[0].device)
+        for m, task_logits in enumerate(logits_list):
+            total_ce = total_ce + criterion(task_logits, labels[:, m])
+        return total_ce
 
 
 
@@ -846,7 +890,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
 
 
-    def compare_reconstructed_features(self, dataset, n_examples = 10, ncols = 5, labels = [], device = None, tick_ha = 'center'):
+    def compare_reconstructed_features(self, dataset, n_examples = 10, ncols = 5, labels = [], device = None, tick_ha = 'center', tick_rotation = 45):
         
         if len(labels) == 0:
             labels = [f'Feature {i}' for i in range(self.input_dim)]
@@ -908,7 +952,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             if self.include_scatter:
                 plt.fill_between(labels, reconstructed_lst[i] - reconstructed_err_lst[i], reconstructed_lst[i] + reconstructed_err_lst[i], alpha = 0.2, color = 'C1')
             plt.legend()
-            plt.xticks(rotation=45, ha = tick_ha)
+            plt.xticks(ha = tick_ha, rotation = tick_rotation)
 
         plt.tight_layout()
         plt.show()
@@ -1025,7 +1069,9 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
             data = tensor_dataset.tensors[0]
             dummy_err = torch.ones_like(data)
-            dummy_labels = torch.ones_like(data)/2
+            #dummy_labels = torch.ones_like(data)/2
+            dummy_labels = torch.zeros((len(data), len(self.num_classes)), dtype=torch.long, device=data.device)
+
             tensor_dataset = TensorDataset(data, dummy_err, dummy_labels)
 
 
@@ -1034,7 +1080,8 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             assert len(tensor_dataset.tensors) == 2, "Incorrect number of tensors in dataset. If `include_error_head = True` and `inlude_classifier = False`, then there should be two tensors (the data and the uncertainty on the data) in the dataset."
 
             data, data_err = tensor_dataset.tensors
-            dummy_labels = torch.ones_like(data)/2
+            #dummy_labels = torch.ones_like(data)/2
+            dummy_labels = torch.zeros((len(data), len(self.num_classes)), dtype=torch.long, device=data.device)
             tensor_dataset = TensorDataset(data, data_err, dummy_labels)
 
 

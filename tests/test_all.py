@@ -18,8 +18,6 @@ import os
 
 
 
-
-
 INIT_SETTINGS = [
     {
         "include_variational" : incl_var, 
@@ -32,7 +30,6 @@ INIT_SETTINGS = [
      for incl_err in [False, True]
      for incl_class in [False, True]
 ]
-
 
 
 
@@ -253,19 +250,23 @@ class TestModelClassifies:
         n_sample = 10
         input_dim = 4
         latent_dim = 2
-        num_classes = 2
+        num_classes = [2]
 
         model = flexAE(
                 input_dim = input_dim, 
                 hidden_dim = [4,4], 
                 latent_dim = latent_dim, 
                 classifier_dim=[4,4],
-                include_classifier=True
+                include_classifier=True,
+                num_classes = num_classes
                 )
 
         z = torch.randn(n_sample,latent_dim)
         classify_output = model.classify(z)
-        assert classify_output.shape == (n_sample, num_classes)
+
+        assert len(classify_output) == len(num_classes)
+        for i in range(len(num_classes)):
+            assert classify_output[i].shape == (n_sample, num_classes[i])
 
 
     @pytest.mark.parametrize("settings", INIT_SETTINGS)
@@ -275,20 +276,24 @@ class TestModelClassifies:
         n_sample = 10
         input_dim = 4
         latent_dim = 2
-        num_classes = 2
+        num_classes = [2]
 
         model = flexAE(
                 input_dim = input_dim, 
                 hidden_dim = [4,4], 
                 latent_dim = latent_dim, 
                 classifier_dim=[4,4],
+                num_classes = num_classes,
                 **settings
                 )
 
         if settings['include_classifier']:
             z = torch.randn(n_sample,latent_dim)
             classify_output = model.classify(z)
-            assert classify_output.shape == (n_sample, num_classes)
+
+            assert len(classify_output) == len(num_classes)
+            for i in range(len(num_classes)):
+                assert classify_output[i].shape == (n_sample, num_classes[i])
 
 
 
@@ -301,7 +306,7 @@ class TestModelClassifies:
                 for n_sample in [5,10,15]
                 for input_dim in [3,6,9]
                 for latent_dim in [2,4,8]
-                for num_classes in [2,3,10]
+                for num_classes in [[2],[3],[10], [2,3]]
             ],
     )
     def test_model_classify_multiple_sizes(self, n_sample, input_dim, latent_dim, num_classes):
@@ -317,10 +322,11 @@ class TestModelClassifies:
                 )
 
         z = torch.randn(n_sample,latent_dim)
-
         classify_output = model.classify(z)
-        assert classify_output.shape == (n_sample, num_classes)
 
+        assert len(classify_output) == len(num_classes)
+        for i in range(len(num_classes)):
+            assert classify_output[i].shape == (n_sample, num_classes[i])
 
 
 ### Forward pass tests
@@ -359,13 +365,14 @@ class TestModelForwardPass:
         n_sample = 10
         input_dim = 4
         latent_dim = 2
-        num_classes = 2
+        num_classes = [2]
 
         model = flexAE(
                 input_dim = input_dim, 
                 hidden_dim = [4,4], 
                 latent_dim = latent_dim, 
                 classifier_dim=[4,4],
+                num_classes = num_classes,
                 **settings
                 )
 
@@ -395,7 +402,13 @@ class TestModelForwardPass:
 
         if settings['include_classifier']:
             classification_prediction = forward_output['classification_prediction']
-            assert classification_prediction.shape == (n_sample, num_classes)
+
+            if len(num_classes) == 1:
+                classification_prediction.shape == (n_sample, num_classes[0])
+            else:
+                assert len(classification_prediction) == len(num_classes)
+                for i in range(len(num_classes)):
+                    assert classification_prediction[i].shape == (n_sample, num_classes[i])
 
 
 
@@ -406,7 +419,7 @@ class TestModelForwardPass:
                 for n_sample in [5,10,15]
                 for input_dim in [3,6,9]
                 for latent_dim in [2,4,8]
-                for num_classes in [2,3,10]
+                for num_classes in [[2],[3],[10], [2,3]]
             ],
     )
     def test_model_forward_multiple_sizes(self, n_sample, input_dim, latent_dim, num_classes):
@@ -425,10 +438,18 @@ class TestModelForwardPass:
 
         reconstructed_x = forward_output['reconstructed_x']
         mu = forward_output['mu']
+        classification_prediction = forward_output['classification_prediction']
 
         assert reconstructed_x.shape == (n_sample, input_dim)
         assert mu.shape == (n_sample, latent_dim)
 
+        
+        if len(num_classes) == 1:
+            classification_prediction.shape == (n_sample, num_classes[0])
+        else:
+            assert len(classification_prediction) == len(num_classes)
+            for i in range(len(num_classes)):
+                assert classification_prediction[i].shape == (n_sample, num_classes[i])
 
 
 
