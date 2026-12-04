@@ -62,7 +62,10 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
     num_classes: list, default = [2]
                 How many classes there are for each classification task. For example, if there is only one task with two classes, then `num_classes = [2]`. If there are two classification tasks, and the first task has 3 classes and the second task has 2 classes, then `num_classes = [3,2]`.
-                
+
+    use_err_in_latent: bool, default = True
+                If `include_error_head = True`, whether to then use the error head in the encoder method, so that the uncertainties also shape the latent space. Highly recommended to keep at the default True value.
+     
     Returns
     -------
 
@@ -93,7 +96,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
     '''
 
-    def __init__(self, input_dim = 6, head_dim = [8], hidden_dim = [16,8], latent_dim = 4, classifier_dim=[8, 8], include_variational = False, include_scatter = False, include_error_head = False, include_classifier = True, num_classes = 2):
+    def __init__(self, input_dim = 6, head_dim = [8], hidden_dim = [16,8], latent_dim = 4, classifier_dim=[8, 8], include_variational = False, include_scatter = False, include_error_head = False, include_classifier = True, use_err_in_latent = True, num_classes = 2):
 
         ### Setup ###
         
@@ -104,7 +107,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         self.include_scatter = include_scatter
         self.include_error_head = include_error_head
         self.include_classifier = include_classifier
-    
+        self.use_err_in_latent = use_err_in_latent
         
 
         if type(hidden_dim) in [int,float]: #Make hidden dim a list if not already
@@ -192,7 +195,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
         ### Build Model ###
 
-        if self.include_error_head:
+        if self.include_error_head and self.use_err_in_latent:
             # Define Value Head
             value_head_lst = []
             i_dim = input_dim
@@ -235,7 +238,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
 
         # Define Encoder
         encoder_lst = []
-        if self.include_error_head:
+        if self.include_error_head and self.use_err_in_latent:
             i_dim = head_dim[-1] * 2 #The input here is the concatenated output of the value and error heads. 
         else:
             i_dim = input_dim
@@ -338,10 +341,11 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
     def encode(self, x, x_err = None):
 
         # Pass through heads
-        if self.include_error_head:
+        if self.include_error_head and self.use_err_in_latent:
             x_err = torch.log10(x_err)
             values = self.value_head(x)
             errors = self.error_head(x_err)
+
             x = torch.cat([values, errors], dim=1)
 
         
@@ -1482,7 +1486,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
         if device is None:
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        if data_err == None: #This is just a dummy variable. If include_error_head == False, then encoder will not look at this.
+        if data_err is None: #This is just a dummy variable. If include_error_head == False, then encoder will not look at this.
             data_err = torch.ones_like(data)
 
 
@@ -1607,6 +1611,7 @@ class flexAE(nn.Module): #AE is child of nn.Module class. It is base class for a
             'include_error_head': self.include_error_head,
             'include_classifier': self.include_classifier,
             'num_classes': self.num_classes,
+            'use_err_in_latent': self.use_err_in_latent,
         }
 
 
